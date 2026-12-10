@@ -1469,12 +1469,7 @@ body {
             <div id="voice-wave" class="voice-wave" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span>
             </div>
-            <button id="btn-mic" class="btn-mic" type="button" aria-label="Tap to speak">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z"/>
-              </svg>
-            </button>
-            <span id="mic-status-label" class="mic-status-label">Tap mic or pick a phrase</span>
+            <span id="mic-status-label" class="mic-status-label">Listening... speak anytime!</span>
           </div>
 
           <form id="text-fallback-form" class="text-fallback-form">
@@ -1615,31 +1610,80 @@ function isTtsEnabled() {
   return ttsEnabled;
 }
 
+let isSpeakingTts = false;
+let ttsSafetyTimer = null;
+
+function pickFriendlyVoice(voices) {
+  if (!voices || !voices.length) return null;
+  const enVoices = voices.filter((v) => v.lang && v.lang.indexOf('en') === 0);
+  return (
+    enVoices.find((v) => /Natural|Online|Aria|Jenny|Ava|Allison|Nicky|Flo|Shelley|Sandy|Google US|Siri/i.test(v.name)) ||
+    enVoices.find((v) => /Samantha|Karen|Daniel|Moira/i.test(v.name)) ||
+    enVoices.find((v) => v.lang === 'en-US') ||
+    enVoices[0] ||
+    null
+  );
+}
+
+if ('speechSynthesis' in window && 'onvoiceschanged' in window.speechSynthesis) {
+  window.speechSynthesis.onvoiceschanged = () => {
+    window.speechSynthesis.getVoices();
+  };
+}
+
 function speakText(text, onEnd) {
-  if (!ttsEnabled || !('speechSynthesis' in window)) {
+  if (ttsSafetyTimer) {
+    clearTimeout(ttsSafetyTimer);
+    ttsSafetyTimer = null;
+  }
+
+  function finishSpeech() {
+    if (ttsSafetyTimer) {
+      clearTimeout(ttsSafetyTimer);
+      ttsSafetyTimer = null;
+    }
+    isSpeakingTts = false;
     if (onEnd) onEnd();
+    if (typeof resumeListeningIfReady === 'function') {
+      resumeListeningIfReady();
+    }
+  }
+
+  if (!ttsEnabled || !('speechSynthesis' in window)) {
+    finishSpeech();
     return;
   }
 
-  window.speechSynthesis.cancel();
+  isSpeakingTts = true;
+  if (typeof recognizer !== 'undefined' && recognizer && recognizer.isActive()) {
+    recognizer.stop();
+  }
+
+  try {
+    window.speechSynthesis.cancel();
+  } catch (e) {
+    // Ignore
+  }
+
   const utter = new SpeechSynthesisUtterance(text);
   utter.lang = 'en-US';
-  utter.rate = 0.94; // Slightly slower & clearer for a 7-year-old ESL learner
-  utter.pitch = 1.08;
+  utter.rate = 0.98;
+  utter.pitch = 1.18;
 
-  const voices = window.speechSynthesis.getVoices();
-  const preferred =
-    voices.find((v) => v.lang.startsWith('en') && /Samantha|Google US|Natural|Aria/i.test(v.name)) ||
-    voices.find((v) => v.lang.startsWith('en'));
+  const preferred = pickFriendlyVoice(window.speechSynthesis.getVoices());
   if (preferred) utter.voice = preferred;
 
-  utter.onend = () => {
-    if (onEnd) onEnd();
-  };
-  utter.onerror = () => {
-    if (onEnd) onEnd();
-  };
+  let finished = false;
+  function doneOnce() {
+    if (finished) return;
+    finished = true;
+    finishSpeech();
+  }
 
+  utter.onend = doneOnce;
+  utter.onerror = doneOnce;
+
+  ttsSafetyTimer = setTimeout(doneOnce, Math.max(2800, text.length * 85));
   window.speechSynthesis.speak(utter);
 }
 
@@ -1675,7 +1719,7 @@ function playChime(type = 'star') {
   });
 }
 
-function createRecognizer({ onResult, onStateChange, onError }) {
+function createRecognizer({ onResult, onInterim, onStateChange, onError, onEnd }) {
   const SpeechRecognition =
     window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -1703,13 +1747,6 @@ function createRecognizer({ onResult, onStateChange, onError }) {
     isActive: () => active,
     start: () => {
       if (active) return;
-      if ('speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch (e) {
-          // Ignore
-        }
-      }
 
       submitted = false;
       latestTranscript = '';
@@ -1744,6 +1781,9 @@ function createRecognizer({ onResult, onStateChange, onError }) {
           const cleaned = (finalText || interimText).trim();
           if (cleaned) {
             latestTranscript = cleaned;
+            if (!finalText.trim() && onInterim) {
+              onInterim(cleaned);
+            }
           }
           if (finalText.trim() && !submitted) {
             submitted = true;
@@ -1752,8 +1792,9 @@ function createRecognizer({ onResult, onStateChange, onError }) {
         };
 
         recognition.onerror = (event) => {
+          const errCode = (event && event.error) || 'mic-error';
           cleanup();
-          onError && onError((event && event.error) || 'mic-error');
+          onError && onError(errCode);
         };
 
         recognition.onend = () => {
@@ -1762,6 +1803,7 @@ function createRecognizer({ onResult, onStateChange, onError }) {
             submitted = true;
             onResult && onResult(latestTranscript);
           }
+          if (onEnd) onEnd();
         };
 
         recognition.start();
@@ -2253,7 +2295,6 @@ const btnSayUpgrade = document.getElementById('btn-say-upgrade');
 const btnBackHome = document.getElementById('btn-back-home');
 const btnToggleTts = document.getElementById('btn-toggle-tts');
 const ttsIconEl = document.getElementById('tts-icon');
-const btnMic = document.getElementById('btn-mic');
 const voiceWaveEl = document.getElementById('voice-wave');
 const micStatusLabelEl = document.getElementById('mic-status-label');
 const textForm = document.getElementById('text-fallback-form');
@@ -2279,33 +2320,62 @@ let currentStepIdx = 0;
 let sessionUpgrades = 0;
 let currentUpgrade = null;
 let isWaitingUpgradeAck = false;
+let autoListen = false;
+let listenBlocked = false;
+let restartListenTimer = null;
 
-// Speech Recognizer
+function resumeListeningIfReady() {
+  if (restartListenTimer) {
+    clearTimeout(restartListenTimer);
+    restartListenTimer = null;
+  }
+  if (!autoListen || listenBlocked || isSpeakingTts || !recognizer.supported) return;
+  if (recognizer.isActive()) return;
+  restartListenTimer = setTimeout(() => {
+    if (autoListen && !listenBlocked && !isSpeakingTts && !recognizer.isActive()) {
+      recognizer.start();
+    }
+  }, 300);
+}
+
+// Speech Recognizer (Hands-free real-time listening)
 const recognizer = createRecognizer({
   onResult: (transcript) => {
     handleKidInput(transcript);
   },
+  onInterim: (partial) => {
+    micStatusLabelEl.textContent = 'Hearing: "' + partial + '"';
+  },
   onStateChange: (listening) => {
-    btnMic.classList.toggle('btn-mic--listening', listening);
     voiceWaveEl.classList.toggle('voice-wave--active', listening);
-    micStatusLabelEl.textContent = listening
-      ? 'Listening... speak now!'
-      : recognizer.supported
-      ? 'Tap mic or pick a phrase'
-      : 'Pick a phrase or type below';
+    if (listening) {
+      micStatusLabelEl.textContent = 'Listening... speak anytime!';
+    } else if (!recognizer.supported) {
+      micStatusLabelEl.textContent = 'Pick a phrase or type below';
+    } else if (isSpeakingTts) {
+      micStatusLabelEl.textContent = 'Coach is speaking...';
+    } else if (!listenBlocked) {
+      micStatusLabelEl.textContent = 'Ready to listen...';
+    }
   },
   onError: (err) => {
     if (err === 'unsupported') {
+      listenBlocked = true;
       micStatusLabelEl.textContent = 'Pick a phrase or type below';
     } else if (err === 'not-allowed' || err === 'service-not-allowed') {
+      listenBlocked = true;
       micStatusLabelEl.textContent = 'Enable Mic & Dictation in Settings';
-    } else if (err === 'no-speech') {
-      micStatusLabelEl.textContent = 'No voice heard — tap mic again';
     } else if (err === 'network') {
-      micStatusLabelEl.textContent = 'Voice needs internet — tap a phrase';
+      listenBlocked = true;
+      micStatusLabelEl.textContent = 'Voice needs internet — pick a phrase';
+    } else if (err === 'no-speech' || err === 'aborted') {
+      resumeListeningIfReady();
     } else {
-      micStatusLabelEl.textContent = 'Tap mic again or pick a phrase';
+      resumeListeningIfReady();
     }
+  },
+  onEnd: () => {
+    resumeListeningIfReady();
   },
 });
 
@@ -2371,6 +2441,9 @@ function startMission(mission) {
 
   renderStepDots();
   showView('arena');
+
+  autoListen = true;
+  listenBlocked = false;
 
   const firstStep = mission.steps[0];
   addCoachBubble(firstStep.coachLine);
@@ -2514,6 +2587,8 @@ function advanceStep() {
 
 function finishMission() {
   if (!activeMission) return;
+  autoListen = false;
+  recognizer.stop();
   const prevStars = appState.stars;
   const earnedStars = activeMission.starsReward;
 
@@ -2574,6 +2649,7 @@ function openLocker() {
 
 // ==================== EVENT LISTENERS ====================
 btnBackHome.addEventListener('click', () => {
+  autoListen = false;
   recognizer.stop();
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   renderHome();
@@ -2591,23 +2667,9 @@ btnGotIt.addEventListener('click', () => acknowledgeUpgrade(false));
 btnSayUpgrade.addEventListener('click', () => {
   if (!currentUpgrade) return;
   speakText(currentUpgrade.plainAfter);
-  if (recognizer.supported) {
-    recognizer.start();
-  } else {
+  if (!recognizer.supported || listenBlocked) {
     // In demo mode without speech API, simulate practicing it
     setTimeout(() => handleKidInput(currentUpgrade.plainAfter), 600);
-  }
-});
-
-btnMic.addEventListener('click', () => {
-  if (!recognizer.supported) {
-    micStatusLabelEl.textContent = 'Browser mic unavailable — tap a phrase!';
-    return;
-  }
-  if (recognizer.isActive()) {
-    recognizer.stop();
-  } else {
-    recognizer.start();
   }
 });
 
