@@ -1875,9 +1875,14 @@ const MISSIONS = [
         respond: (text) => {
           const lower = text.toLowerCase();
           if (lower.includes('blue')) {
-            return "Blue and gold looks super cool on the pitch! What size do you wear?";
+            return "Blue and gold looks super cool on the pitch! What size do you wear, or when is your next soccer match?";
           }
-          return "Red is a true champion color! Tell me, when is your next soccer match?";
+          const colorMatch = lower.match(/\b(red|white|black|green|yellow|orange|purple|pink|gold|silver)\b/);
+          if (colorMatch) {
+            const c = colorMatch[1];
+            return "Ooh, " + c + " is an awesome champion color! Tell me, when is your next soccer match?";
+          }
+          return "That color sounds awesome! Tell me, when is your next soccer match?";
         }
       },
       {
@@ -2426,6 +2431,8 @@ function showView(viewName) {
 }
 
 // ==================== ARENA / ROLEPLAY ====================
+let lastCoachQuestion = '';
+
 function startMission(mission) {
   activeMission = mission;
   currentStepIdx = 0;
@@ -2446,6 +2453,7 @@ function startMission(mission) {
   listenBlocked = false;
 
   const firstStep = mission.steps[0];
+  lastCoachQuestion = firstStep.coachLine || '';
   addCoachBubble(firstStep.coachLine);
   renderQuickChips(firstStep.chips);
   speakText(firstStep.coachLine);
@@ -2519,6 +2527,118 @@ function hideUpgradeCard() {
   upgradeCardWrap.classList.add('upgrade-wrap--hidden');
 }
 
+function getShortReprompt(stepConfig) {
+  if (lastCoachQuestion) {
+    const parts = lastCoachQuestion.split(/[.!]\s+/);
+    const q = parts[parts.length - 1];
+    if (q) return q;
+  }
+  if (stepConfig && stepConfig.chips && stepConfig.chips[0]) {
+    return 'Try saying something like "' + stepConfig.chips[0] + '"!';
+  }
+  return 'What do you think?';
+}
+
+function generateSmartCoachReply(text, mission, stepConfig) {
+  const lower = text.toLowerCase().trim();
+  const reprompt = getShortReprompt(stepConfig);
+
+  // 1. Kid asks a question
+  const isQuestion =
+    text.indexOf('?') !== -1 ||
+    /^(what|why|how|who|where|when|do you|did you|can i|can you|could you|are you|is it|is there|which|will you)\b/i.test(lower);
+
+  if (isQuestion) {
+    if (/\b(color|colour)\b/.test(lower)) {
+      return {
+        reply: "Ooh, great question! I love bright red and gold, just like a #7 jersey! What about you — " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (/\b(your name|who are you)\b/.test(lower)) {
+      return {
+        reply: "I'm " + mission.coach + "! I'm super happy to practice English with you today! Now tell me, " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (/\b(favorite player|ronaldo|messi|player)\b/.test(lower)) {
+      return {
+        reply: "I'm a huge fan of #7 because he practices super hard and never gives up! Now, " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (/\b(how much|price|cost)\b/.test(lower)) {
+      return {
+        reply: "Haha, for a #7 superstar like you, it's totally free today! So, " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (/\bhow are you\b/.test(lower)) {
+      return {
+        reply: "I'm feeling awesome and full of energy! Thanks for asking! Now, " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (/\b(basketball|tennis|swim|baseball|badminton|game|minecraft|roblox)\b/.test(lower)) {
+      return {
+        reply: "Haha, yes! That's super fun too! We can play everything after our mission. First, " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (!/\b(see|have|get|buy|want)\b.*\b(jersey|cleat|ball|shirt|shoe)\b/.test(lower)) {
+      return {
+        reply: "Ooh, that's a fun question! Yes, I'm right here with you! Let's keep going — " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+  }
+
+  // 2. Kid mentions another sport, game, or off-topic hobby (e.g., "I want to play basketball")
+  const sportMatch = lower.match(/\b(basketball|baseball|tennis|swimming|swim|badminton|ping pong|table tennis|volleyball|hockey|golf|skating|cycling|minecraft|roblox|video games?|lego|chess)\b/);
+  if (sportMatch && !/\b(after training|after practice)\b/i.test(lastCoachQuestion)) {
+    const activity = sportMatch[1];
+    if (activity === 'basketball') {
+      return {
+        reply: "Ooh, basketball is super fun too! Slam dunk! 🏀 Even basketball stars wear cool team colors — " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    if (activity === 'minecraft' || activity === 'roblox' || activity.indexOf('game') !== -1) {
+      return {
+        reply: "Haha, " + activity + " is awesome! 🎮 Let's finish this quick mission first, then you can play! " + reprompt,
+        shouldAdvance: false,
+      };
+    }
+    return {
+      reply: "Oh, " + activity + " sounds super fun! I love that you're active! Now back to our mission — " + reprompt,
+      shouldAdvance: false,
+    };
+  }
+
+  // 3. Greetings / small talk / food / "I don't know"
+  if (/^(hi|hello|hey|good morning|good afternoon|yo)\b[!.]*$/i.test(lower)) {
+    return {
+      reply: "Hey there, superstar! So happy to talk with you! " + reprompt,
+      shouldAdvance: false,
+    };
+  }
+  if (/\b(hungry|pizza|burger|ice cream|snack|food|thirsty)\b/.test(lower) && !/\b(dinner|water|after)\b/i.test(lastCoachQuestion)) {
+    return {
+      reply: "Yum, that sounds delicious! Let's grab a snack right after we finish! " + reprompt,
+      shouldAdvance: false,
+    };
+  }
+  if (/\b(don't know|dont know|not sure|help me|i forgot)\b/.test(lower)) {
+    const hint = stepConfig && stepConfig.chips && stepConfig.chips[0] ? stepConfig.chips[0] : '';
+    return {
+      reply: 'No worries at all! You can try saying: "' + hint + '" — go ahead, give it a try!',
+      shouldAdvance: false,
+    };
+  }
+
+  return null;
+}
+
 function handleKidInput(rawText) {
   if (!activeMission) return;
   const text = rawText.trim();
@@ -2534,13 +2654,20 @@ function handleKidInput(rawText) {
   addKidBubble(text);
 
   const stepConfig = activeMission.steps[currentStepIdx];
-  const upgrade = detectLanguageUpgrade(text, stepConfig);
-  const coachReply = stepConfig.respond(text);
+  const smart = generateSmartCoachReply(text, activeMission, stepConfig);
+  const upgrade = smart && !smart.shouldAdvance ? null : detectLanguageUpgrade(text, stepConfig);
+  const coachReply = smart ? smart.reply : stepConfig.respond(text);
+  const shouldAdvance = smart ? smart.shouldAdvance : true;
 
   // Coach responds naturally first
   setTimeout(() => {
+    lastCoachQuestion = coachReply;
     addCoachBubble(coachReply);
     speakText(coachReply);
+
+    if (!shouldAdvance) {
+      return;
+    }
 
     if (upgrade) {
       sessionUpgrades += 1;
